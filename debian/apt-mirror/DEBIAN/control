@@ -1,8 +1,8 @@
 Package: apt-mirror
-Version: 0.5.12
+Version: 0.5.12.2
 Architecture: all
 Maintainer: Esteban M. Navas Martín <algodelinux@gmail.com>
-Installed-Size: 86
+Installed-Size: 89
 Depends: adduser, wget, perl:any, bzip2, xz-utils, init-system-helpers (>= 1.18~)
 Recommends: apache2 | httpd
 Section: net

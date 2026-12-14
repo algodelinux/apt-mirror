@@ -8,3 +8,4 @@ retry-failed-md5-downloads-by-apt-mirror     usr/bin
 apt-mirror.service               lib/systemd/system
 apt-mirror.timer                 lib/systemd/system
 mirror.list                      etc/apt
+etc-default/apt-mirror           etc/default

@@ -1,12 +1,12 @@
-1913644c52013b846721535d8ea76edb  lib/systemd/system/apt-mirror.service
+083b10995acf860076451eb688d631a2  lib/systemd/system/apt-mirror.service
 1df96fc721ad554268809411e26ddbdf  lib/systemd/system/apt-mirror.timer
 6f57dae166ec221b890d6997448a5eee  usr/bin/apt-mirror
 0cfd1aba4fbf16c237a8e1b4b1721819  usr/bin/apt-mirror-clean
 a2f5f7c571e7ce452483a9381dd91fe2  usr/bin/apt-mirror-die
-c70458e9e30914aae793e64a038edc0b  usr/bin/apt-mirror-init
+1491c55c3c708938ba1ccf80dc137b81  usr/bin/apt-mirror-init
 47bc8edb17bb8ecae2930cbbc7cd9cc7  usr/bin/check-apt-mirror
 2459bf3af829e050d698d3483c31b082  usr/bin/check-new-packages-downloaded-by-apt-mirror
 0d2b8d734ec2ef97b5e1224ebdba6da6  usr/bin/retry-failed-md5-downloads-by-apt-mirror
-8d16b3f5c9a708161a5b8a711f71ab67  usr/share/doc/apt-mirror/changelog.gz
+dd462b52c3d8be9570dd6360d6fbef33  usr/share/doc/apt-mirror/changelog.gz
 029bf125a58b401c9cfeac5e0c2e2721  usr/share/doc/apt-mirror/copyright
 20a7aa1a7033f342444705fc9e2e5107  usr/share/man/man1/apt-mirror.1.gz

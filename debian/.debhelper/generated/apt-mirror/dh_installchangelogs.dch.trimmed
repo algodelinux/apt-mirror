@@ -1,3 +1,19 @@
+apt-mirror (0.5.12.2) unstable; urgency=medium
+
+  * apt-mirror.service generico: gateways configurables via
+    /etc/default/apt-mirror (APT_MIRROR_GATEWAYS).
+  * apt-mirror-init sin sudo (usa CAP_NET_ADMIN) y con restauracion
+    de rutas garantizada via trap.
+
+ -- Esteban M. Navas Martín <algodelinux@gmail.com>  Mon, 14 Dec 2026 15:30:00 +0100
+
+apt-mirror (0.5.12.1) UNRELEASED; urgency=medium
+
+  * Corrige ExecStart de apt-mirror.service: ruta /usr/local/bin
+    sustituida por /usr/bin tras la reorganizacion del paquete.
+
+ -- Esteban Manuel Navas Martín <algodelinux@gmail.com>  Mon, 14 Dec 2026 12:59:10 +0100
+
 apt-mirror (0.5.12) unstable; urgency=medium
 
   * Correcciones en el script apt-mirror (indices en memoria, lock,

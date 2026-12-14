@@ -8,3 +8,4 @@
 ./apt-mirror.service
 ./apt-mirror.timer
 ./mirror.list
+./etc-default/apt-mirror

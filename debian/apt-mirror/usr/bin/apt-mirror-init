@@ -1,60 +1,81 @@
 #!/bin/bash
-# Ejecuta apt-mirror usando gateways temporales validados y log detallado
-# Formato de parámetros: IP_GATEWAY:METRICA
-# Ejemplo: apt-mirror-init 10.0.0.1:100 10.0.1.1:200
 #
-# 2020-2026 Esteban M. Navas Martín <algodelinux@gmail.com>
-# Requiere: CAP_NET_ADMIN (via AmbientCapabilities en la unidad systemd)
+# apt-mirror-init: prepara las rutas temporales, ejecuta apt-mirror y
+# restaura las rutas originales al terminar.
+#
+# Uso: apt-mirror-init [IP_GATEWAY:MÉTRICA ...]
+#
+# Los gateways los pasa la unidad systemd vía la variable
+# APT_MIRROR_GATEWAYS (/etc/default/apt-mirror). Sin argumentos,
+# ejecuta apt-mirror sin modificar rutas (comportamiento genérico).
+#
+# Requiere la capacidad CAP_NET_ADMIN, proporcionada por
+# AmbientCapabilities en apt-mirror.service.
 
-set -uo pipefail
+set -u
 
-LOGFILE="/var/spool/apt-mirror/var/cron.log"
-ORIG_ROUTES=$(mktemp /tmp/apt-mirror-orig-routes.XXXXXX)
-TEMP_GATEWAYS=("$@")
+BASE_PATH="/var/spool/apt-mirror"
+RESTORE_FILE="$BASE_PATH/var/original-routes"
+TOUCHED=0
+DEV="$(ip -o route show default | head -1 | grep -o 'dev [^ ]*' | awk '{print $2}')"
 
-log() { echo "$1" | tee -a "$LOGFILE"; }
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') - Inicio apt-mirror-init ===" | tee -a "$LOGFILE"
+log "=== Inicio apt-mirror-init ==="
 
-# Guardar rutas por defecto originales
-ip route | grep "^default" > "$ORIG_ROUTES" || log "[WARN] No hay ruta default original guardada"
-
-restore_defaults() {
-    log "[INFO] Restaurando rutas originales..."
+# ----------------------------------------------------------------------
+# Restauración de las rutas por defecto originales
+# ----------------------------------------------------------------------
+restore_routes() {
+    [ "$TOUCHED" -eq 1 ] || return 0
+    TOUCHED=0
+    log "Restaurando rutas originales..."
     ip route flush default
-    while read -r line; do
-        ip route replace $line
-    done < "$ORIG_ROUTES"
-    log "[INFO] Restauración completa."
-    rm -f "$ORIG_ROUTES"
+    while IFS= read -r route; do
+        ip route add $route
+    done < "$RESTORE_FILE"
+    rm -f "$RESTORE_FILE"
+    log "Restauración completa."
 }
-trap restore_defaults EXIT
-trap 'exit 143' SIGTERM   # exit dispara el trap de EXIT: una sola restauración
-trap 'exit 130' SIGINT
 
-for gw_entry in "${TEMP_GATEWAYS[@]}"; do
-    IP="${gw_entry%%:*}"
-    METRIC="${gw_entry##*:}"
+trap 'restore_routes' EXIT
 
-    if ! ping -c 1 -W 2 "$IP" &>/dev/null; then
-        log "[WARN] Gateway $IP no responde, se omite."
+# Guardar las rutas por defecto actuales antes de tocar nada
+if [ $# -gt 0 ]; then
+    if ! ip route show default > "$RESTORE_FILE" 2>/dev/null; then
+        log "[ERROR] No se pudieron guardar las rutas por defecto. Abortando sin cambios."
+        exit 1
+    fi
+    TOUCHED=1
+fi
+
+# ----------------------------------------------------------------------
+# Agregar gateways temporales (solo si se pasaron argumentos)
+# ----------------------------------------------------------------------
+for gw in "$@"; do
+    ip_gw="${gw%%:*}"
+    metric="${gw##*:}"
+    if [ -z "$DEV" ]; then
+        log "[AVISO] Sin interfaz por defecto detectada; no se agrega $ip_gw"
         continue
     fi
-
-    IFACE=$(ip route get "$IP" 2>/dev/null | grep -oP 'dev \K\S+')
-    if [ -z "$IFACE" ]; then
-        log "[WARN] No se pudo detectar interfaz para $IP, se omite."
-        continue
+    log "[INFO] Agregando gateway temporal $ip_gw con métrica $metric por interfaz $DEV"
+    if ! ip route add default via "$ip_gw" dev "$DEV" metric "$metric" 2>/dev/null; then
+        log "[AVISO] No se pudo agregar el gateway $ip_gw (¿ya existe la métrica?)"
     fi
-
-    log "[INFO] Agregando gateway temporal $IP con métrica $METRIC por interfaz $IFACE"
-    # replace: tolera ejecuciones repetidas sin error "File exists"
-    ip route replace default via "$IP" dev "$IFACE" metric "$METRIC"
 done
 
+# ----------------------------------------------------------------------
+# Ejecutar apt-mirror
+# ----------------------------------------------------------------------
 log "[INFO] Ejecutando apt-mirror..."
-/usr/bin/apt-mirror 2>&1 | tee -a "$LOGFILE"
-RC=${PIPESTATUS[0]}          # FIX: estado de salida real de apt-mirror
-log "[INFO] Finalizado apt-mirror (exit $RC)"
+apt-mirror
+rc=$?
 
-exit "$RC"                   # FIX: systemd y monitorización ven el fallo real
+if [ "$rc" -eq 0 ]; then
+    log "[INFO] Finalizado apt-mirror"
+else
+    log "[ERROR] apt-mirror terminó con código $rc"
+fi
+
+exit "$rc"

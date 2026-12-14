@@ -1,29 +1,16 @@
 [Unit]
 Description=apt-mirror (espejado nocturno de repositorios)
-Documentation=man:apt-mirror(1)
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/etc/apt/mirror.list
-ConditionPathExists=/usr/local/bin/apt-mirror-init
 
 [Service]
 Type=oneshot
 User=apt-mirror
 Group=apt-mirror
-ExecStart=/usr/local/bin/apt-mirror-init 172.19.144.101:20 172.19.144.112:10
-
-# la sincronización completa puede tardar horas
+EnvironmentFile=-/etc/default/apt-mirror
+ExecStart=/usr/bin/apt-mirror-init ${APT_MIRROR_GATEWAYS}
 TimeoutStartSec=0
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
-
-# Hardening ligero: solo escritura en el espejo, /tmp privado
-ProtectSystem=strict
-ReadWritePaths=/var/spool/apt-mirror
-PrivateTmp=true
-
-# Log por defecto al journal: journalctl -u apt-mirror.service
-# Para conservar cron.log, descomentar:
-# StandardOutput=append:/var/spool/apt-mirror/var/cron.log
-# StandardError=append:/var/spool/apt-mirror/var/cron.log
+AmbientCapabilities=CAP_NET_ADMIN

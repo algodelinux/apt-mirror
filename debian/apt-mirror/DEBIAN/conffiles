@@ -1,2 +1,3 @@
 /etc/apt/mirror.list
+/etc/default/apt-mirror
 /etc/logrotate.d/apt-mirror

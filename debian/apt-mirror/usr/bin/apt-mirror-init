@@ -1,0 +1,60 @@
+#!/bin/bash
+# Ejecuta apt-mirror usando gateways temporales validados y log detallado
+# Formato de parámetros: IP_GATEWAY:METRICA
+# Ejemplo: apt-mirror-init 10.0.0.1:100 10.0.1.1:200
+#
+# 2020-2026 Esteban M. Navas Martín <algodelinux@gmail.com>
+# Requiere: CAP_NET_ADMIN (via AmbientCapabilities en la unidad systemd)
+
+set -uo pipefail
+
+LOGFILE="/var/spool/apt-mirror/var/cron.log"
+ORIG_ROUTES=$(mktemp /tmp/apt-mirror-orig-routes.XXXXXX)
+TEMP_GATEWAYS=("$@")
+
+log() { echo "$1" | tee -a "$LOGFILE"; }
+
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') - Inicio apt-mirror-init ===" | tee -a "$LOGFILE"
+
+# Guardar rutas por defecto originales
+ip route | grep "^default" > "$ORIG_ROUTES" || log "[WARN] No hay ruta default original guardada"
+
+restore_defaults() {
+    log "[INFO] Restaurando rutas originales..."
+    ip route flush default
+    while read -r line; do
+        ip route replace $line
+    done < "$ORIG_ROUTES"
+    log "[INFO] Restauración completa."
+    rm -f "$ORIG_ROUTES"
+}
+trap restore_defaults EXIT
+trap 'exit 143' SIGTERM   # exit dispara el trap de EXIT: una sola restauración
+trap 'exit 130' SIGINT
+
+for gw_entry in "${TEMP_GATEWAYS[@]}"; do
+    IP="${gw_entry%%:*}"
+    METRIC="${gw_entry##*:}"
+
+    if ! ping -c 1 -W 2 "$IP" &>/dev/null; then
+        log "[WARN] Gateway $IP no responde, se omite."
+        continue
+    fi
+
+    IFACE=$(ip route get "$IP" 2>/dev/null | grep -oP 'dev \K\S+')
+    if [ -z "$IFACE" ]; then
+        log "[WARN] No se pudo detectar interfaz para $IP, se omite."
+        continue
+    fi
+
+    log "[INFO] Agregando gateway temporal $IP con métrica $METRIC por interfaz $IFACE"
+    # replace: tolera ejecuciones repetidas sin error "File exists"
+    ip route replace default via "$IP" dev "$IFACE" metric "$METRIC"
+done
+
+log "[INFO] Ejecutando apt-mirror..."
+/usr/bin/apt-mirror 2>&1 | tee -a "$LOGFILE"
+RC=${PIPESTATUS[0]}          # FIX: estado de salida real de apt-mirror
+log "[INFO] Finalizado apt-mirror (exit $RC)"
+
+exit "$RC"                   # FIX: systemd y monitorización ven el fallo real

@@ -1,0 +1,9 @@
+apt-mirror (0.5.12) unstable; urgency=medium
+
+  * Correcciones en el script apt-mirror (indices en memoria, lock,
+    reintentos paranoid iterativos, max_attempts configurable).
+  * Sustitucion de cron por unidades systemd (apt-mirror.service + timer).
+  * Configuracion de logrotate para var/cron.log.
+  * Scripts auxiliares movidos a /usr/bin.
+
+ -- Esteban M. Navas Martín <algodelinux@gmail.com>  Mon, 14 Dec 2026 12:00:00 +0100

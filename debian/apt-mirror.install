@@ -1,0 +1,10 @@
+apt-mirror                       usr/bin
+apt-mirror-clean                 usr/bin
+apt-mirror-die                   usr/bin
+apt-mirror-init                  usr/bin
+check-apt-mirror                 usr/bin
+check-new-packages-downloaded-by-apt-mirror usr/bin
+retry-failed-md5-downloads-by-apt-mirror     usr/bin
+apt-mirror.service               lib/systemd/system
+apt-mirror.timer                 lib/systemd/system
+mirror.list                      etc/apt

@@ -1,0 +1,10 @@
+./apt-mirror
+./apt-mirror-clean
+./apt-mirror-die
+./apt-mirror-init
+./check-apt-mirror
+./check-new-packages-downloaded-by-apt-mirror
+./retry-failed-md5-downloads-by-apt-mirror
+./apt-mirror.service
+./apt-mirror.timer
+./mirror.list

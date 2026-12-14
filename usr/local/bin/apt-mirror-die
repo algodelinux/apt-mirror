@@ -6,5 +6,6 @@
 apt_mirror_pid=$(/usr/bin/pgrep -x apt-mirror)
 
 if [ -n "$apt_mirror_pid" ]; then
-   kill -9 $apt_mirror_pid && check-new-packages-downloaded-by-apt-mirror; /var/spool/apt-mirror/var/clean.sh; apt-mirror --indexes
+   kill -15 $apt_mirror_pid
+   check-new-packages-downloaded-by-apt-mirror; /var/spool/apt-mirror/var/clean.sh
 fi

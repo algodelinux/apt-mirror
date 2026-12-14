@@ -1,0 +1,4 @@
+#
+# Kill the apt-mirror
+#
+#0 22    * * 1-5,7       apt-mirror      /usr/local/bin/apt-mirror-die

@@ -1,3 +1,4 @@
+
 #!/usr/bin/perl
 
 =pod
@@ -31,55 +32,6 @@ apt-mirror uses F</etc/apt/mirror.list> as a configuration file.
 By default it is tuned to official Debian or Ubuntu mirrors. Change
 it for your needs.
 
-After you setup the configuration file you may run as root:
-
-    # su - apt-mirror -c apt-mirror
-
-Or uncomment the line in F</etc/cron.d/apt-mirror> to enable daily mirror updates.
-
-=head1 FILES
-
-F</etc/apt/mirror.list>
-        Main configuration file
-
-F</etc/cron.d/apt-mirror>
-        Cron configuration template
-
-F</var/spool/apt-mirror/mirror>
-        Mirror places here
-
-F</var/spool/apt-mirror/skel>
-        Place for temporarily downloaded indexes
-
-F</var/spool/apt-mirror/var>
-        Log files placed here. URLs and MD5 checksums also here.
-
-=head1 CONFIGURATION EXAMPLES
-
-The mirror.list configuration supports many options, the file is well commented explaining each option.
-Here are some sample mirror configuration lines showing the various supported ways:
-
-Normal:
-deb http://example.com/debian stable main contrib non-free
-
-Arch Specific: (many other architectures are supported)
-deb-powerpc http://example.com/debian stable main contrib non-free
-
-HTTP and FTP Auth or non-standard port:
-deb http://user:pass@example.com:8080/debian stable main contrib non-free
-
-HTTPS with sending Basic HTTP authentication information (plaintext username and password) for all requests:
-(this was default behaviour of Wget 1.10.2 and prior and is needed for some servers with new version of Wget)
-set auth_no_challenge 1
-deb https://user:pass@example.com:443/debian stable main contrib non-free
-
-HTTPS without checking certificate:
-set no_check_certificate 1
-deb https://example.com:443/debian stable main contrib non-free
-
-Source Mirroring:
-deb-src http://example.com/debian stable main contrib non-free
-
 =head1 AUTHORS
 
 Dmitry N. Hramtsov E<lt>hdn@nsu.ruE<gt>
@@ -98,17 +50,23 @@ use Fcntl qw(:flock);
 use Getopt::Long;
 
 my $download_indexes = 0;
-my $help = 0;
+my $help             = 0;
+
+# FIX 5b: max_attempts configurable por config (set max_attempts N) y por
+# linea de comandos (--attempts=N, que tiene prioridad)
+my $max_attempts;
 
 GetOptions(
-    'indexes' => \$download_indexes,
-    'help'    => \$help,
-) or die("Error en los parámetros.\n");
+    'indexes'          => \$download_indexes,
+    'attempts=i'       => \$max_attempts,
+    'help'             => \$help,
+) or die("apt-mirror: error en los parametros\n");
 
 if ($help) {
-    print "Uso: $0 [--indexes] [--help]\n";
-    print "  --indexes  Descarga solo los índices de los repositorios.\n";
-    print "  --help     Muestra esta ayuda.\n";
+    print "Uso: $0 [--indexes] [--attempts=N] [--help]\n";
+    print "  --indexes       Descarga solo los indices de los repositorios.\n";
+    print "  --attempts=N    Reintentos ante archivos corruptos (paranoid), por defecto 5.\n";
+    print "  --help          Muestra esta ayuda.\n";
     exit;
 }
 
@@ -122,22 +80,23 @@ my %config_variables = (
     "skel_path"   => '$base_path/skel',
     "var_path"    => '$base_path/var',
     "cleanscript" => '$var_path/clean.sh',
-    "_contents"   => 1,
     "_autoclean"  => 0,
     "_tilde"      => 0,
     "_plus"       => 0,
-    "limit_rate"  => '100m',
-    "run_postmirror"       => 1,
-    "auth_no_challenge"    => 0,
-    "no_check_certificate" => 0,
-    "unlink"               => 0,
-    "paranoid"             => 0,
-    "postmirror_script"    => '$var_path/postmirror.sh',
-    "use_proxy"            => 'off',
-    "http_proxy"           => '',
-    "https_proxy"          => '',
-    "proxy_user"           => '',
-    "proxy_password"       => ''
+    # FIX 5b / FIX 9: reintentos ante ficheros corruptos, configurable
+    "max_attempts"          => 5,
+    "limit_rate"            => '100m',
+    "run_postmirror"        => 1,
+    "auth_no_challenge"     => 0,
+    "no_check_certificate"  => 0,
+    "unlink"                => 0,
+    "paranoid"              => 0,
+    "postmirror_script"     => '$var_path/postmirror.sh',
+    "use_proxy"             => 'off',
+    "http_proxy"            => '',
+    "https_proxy"           => '',
+    "proxy_user"             => '',
+    "proxy_password"         => ''
 );
 
 my @config_binaries = ();
@@ -260,10 +219,14 @@ sub quoted_path
     return "'" . $path . "'";
 }
 
+# FIX 9: lock con comprobacion de open y filehandle lexico
+my $lock_fh;
+
 sub lock_aptmirror
 {
-    open( LOCK_FILE, '>', get_variable("var_path") . "/apt-mirror.lock" );
-    my $lock = flock( LOCK_FILE, LOCK_EX | LOCK_NB );
+    open( $lock_fh, '>', get_variable("var_path") . "/apt-mirror.lock" )
+        or die("apt-mirror: can't create lock file (" . get_variable("var_path") . "/apt-mirror.lock): $!");
+    my $lock = flock( $lock_fh, LOCK_EX | LOCK_NB );
     if ( !$lock )
     {
         die("apt-mirror is already running, exiting");
@@ -272,8 +235,8 @@ sub lock_aptmirror
 
 sub unlock_aptmirror
 {
-    close(LOCK_FILE);
-    unlink( get_variable("var_path") . "/apt-mirror.lock" );
+    close($lock_fh) if $lock_fh;
+    unlink( get_variable("var_path") . "/apt-mirror.lock" ) or warn("apt-mirror: can't remove lock file: $!");
 }
 
 sub delete_corrupted_files
@@ -287,17 +250,35 @@ sub delete_corrupted_files
         {
             my $pipe;
             open $pipe, "-|", qq(env LC_ALL=C ${verify_commands{$hash}} --check --quiet ${file} 2>/dev/null) or die "Cannot run ${verify_commands{$hash}}";
+            my $missing = 0;
             while (<$pipe>)
             {
                 my ($filename) = /^(.*): FAILED/;
-                if (-f $filename)
+                next unless defined $filename;
+                if ( -f $filename )
                 {
+                    # checksum no coincide: fichero corrupto, se borra y se reintenta
                     $found++;
                     print "$filename is corrupted, deleting....\n";
-                    unlink $filename or die "Cannot delete $filename.";
+                    unlink $filename or warn "apt-mirror: can't delete corrupted file $filename: $!";
+                }
+                else
+                {
+                    # "FAILED open or read": el indice no esta en el skel
+                    # (p.ej. wget no pudo descargarlo: 404, timeout, repo sin ese
+                    # indice). No es corrupcion ni reintenta; solo se informa.
+                    $missing++;
                 }
             }
             close $pipe;
+            if ( $? and $missing )
+            {
+                warn("apt-mirror: ${verify_commands{$hash}} (status $?/$missing): $missing index files listed in ${file} were not found in the download\n");
+            }
+            elsif ($?)
+            {
+                warn("apt-mirror: ${verify_commands{$hash}} exited with status $? on ${file}\n");
+            }
         }
     }
     return $found;
@@ -306,20 +287,17 @@ sub delete_corrupted_files
 sub download_urls
 {
     my $stage = shift;
-    my @urls;
-    my $i = 0;
-    my $pid;
+    my @urls  = @_;
     my $nthreads = get_variable("nthreads");
     my @args     = ();
     local $| = 1;
 
-    @urls = @_;
     $nthreads = @urls if @urls < $nthreads;
 
     if ( get_variable("auth_no_challenge") == 1 )    { push( @args, "--auth-no-challenge" ); }
     if ( get_variable("no_check_certificate") == 1 ) { push( @args, "--no-check-certificate" ); }
     if ( get_variable("unlink") == 1 )               { push( @args, "--unlink" ); }
-    if ( length( get_variable("use_proxy") ) && ( get_variable("use_proxy") eq 'yes' || get_variable("use_proxy") eq 'on' ) )
+    if ( ( get_variable("use_proxy") eq 'yes' || get_variable("use_proxy") eq 'on' ) )
     {
         if ( length( get_variable("http_proxy") ) || length( get_variable("https_proxy") ) ) { push( @args, "-e use_proxy=yes" ); }
         if ( length( get_variable("http_proxy") ) ) { push( @args, "-e http_proxy=" . get_variable("http_proxy") ); }
@@ -327,93 +305,122 @@ sub download_urls
         if ( length( get_variable("proxy_user") ) ) { push( @args, "-e proxy_user=" . get_variable("proxy_user") ); }
         if ( length( get_variable("proxy_password") ) ) { push( @args, "-e proxy_password=" . get_variable("proxy_password") ); }
     }
-    print "Downloading " . scalar(@urls) . " $stage files using $nthreads threads...\n";
 
-    if (get_variable("paranoid"))
+    my $local_max_attempts = ( defined $max_attempts and $max_attempts =~ /^\d+$/ and $max_attempts > 0 )
+        ? $max_attempts
+        : get_variable("max_attempts");
+    $local_max_attempts = 5 unless defined $local_max_attempts and $local_max_attempts =~ /^\d+$/ and $local_max_attempts > 0;
+
+    # FIX 5: reintentos con bucle iterativo (sin recursion) y contador local
+    # por stage, en lugar de recuento global compartido entre stages.
+    my $attempt = 0;
+    my $corrupted_count = 0;
+
+    while (1)
     {
-        my %fh = ();
-        foreach my $hash (@hash_strength)
-        {
-            open $fh{$hash}, ">", get_variable("var_path") . "/${stage}-${hash}" or die ("apt-mirror: Cannot write to ${stage}-${hash}");
-        }
+        $attempt++;
+        $corrupted_count = 0;
 
-        foreach (@urls)
+        print "Downloading " . scalar(@urls) . " $stage files using $nthreads threads"
+            . ( $attempt > 1 ? " (retry $attempt/$local_max_attempts)" : "" ) . "...\n";
+
+        if (get_variable("paranoid"))
         {
-            if ($urls_checksums{$_})
+            my %fh = ();
+            foreach my $hash (@hash_strength)
             {
-                my ($hash, $hashsum) = @{$urls_checksums{$_}};
-                my $fh = $fh{$hash};
-                print $fh $hashsum . "  " . sanitise_uri($_) . "\n";
+                open $fh{$hash}, ">", get_variable("var_path") . "/${stage}-${hash}" or die ("apt-mirror: Cannot write to ${stage}-${hash}");
+            }
+
+            foreach (@urls)
+            {
+                if ($urls_checksums{$_})
+                {
+                    my ($hash, $hashsum) = @{$urls_checksums{$_}};
+                    my $fh = $fh{$hash};
+                    print $fh $hashsum . "  " . sanitise_uri($_) . "\n";
+                }
+            }
+            foreach my $hash (@hash_strength)
+            {
+                close $fh{$hash} or die("apt-mirror: can't close ${stage}-${hash}");
             }
         }
-        foreach my $hash (@hash_strength)
+
+        my @url_fds;
+        for (my $i = 0; $i < $nthreads; $i++)
         {
-            close $fh{$hash};
+            open ( $url_fds[$i], ">", get_variable("var_path") . "/$stage-urls.$i") or die("apt-mirror: can't write to intermediate file ($stage-urls.$i)");
+        }
+
+        for (my $i = scalar(@urls)-1; $i >= 0; $i--)
+        {
+            my $thread = $i % $nthreads;
+            print { $url_fds[$thread] } $urls[$i] . "\n";
+        }
+
+        # FIX 6: mensaje de error con el indice correcto del fichero intermedio
+        foreach my $fd_idx ( 0 .. $#url_fds )
+        {
+            close $url_fds[$fd_idx] or die("apt-mirror: can't close intermediate file ($stage-urls.$fd_idx)");
+        }
+
+        my @wget_childrens = ();
+        for (my $i = 0; $i < $nthreads; $i++)
+        {
+            my $pid = fork();
+            die("apt-mirror: can't do fork in download_urls") if !defined($pid);
+
+            if ( $pid == 0 )
+            {
+                exec 'wget', '--no-if-modified-since', '--no-cache', '--limit-rate=' . get_variable("limit_rate"), '-T', '60', '-t', '1', '-r', '-N', '-l', 'inf', '-o', get_variable("var_path") . "/$stage-log.$i", '-i', get_variable("var_path") . "/$stage-urls.$i", @args;
+                # shouldn't reach this unless exec fails
+                die("\n\nCould not run wget, please make sure its installed and in your path\n\n");
+            }
+            push @wget_childrens, $pid;
+        }
+
+        print "Begin time: " . localtime() . "\n[" . scalar(@wget_childrens) . "]... ";
+        while ( scalar @wget_childrens )
+        {
+            my $dead = wait();
+            @wget_childrens = grep { $_ != $dead } @wget_childrens;
+            print "[" . scalar(@wget_childrens) . "]... ";
+        }
+        print "\nEnd time: " . localtime() . "\n\n";
+
+        if ( get_variable("paranoid") )
+        {
+            $corrupted_count = delete_corrupted_files($stage);
+            last if $corrupted_count == 0;
+
+            if ( $attempt >= $local_max_attempts )
+            {
+                die "apt-mirror: reached the limit of $local_max_attempts attempts with $corrupted_count corrupted files still present in stage: $stage. Aborting...";
+            }
+
+            print "WARNING! $corrupted_count corrupted or incomplete files detected.\n";
+            print "Starting recovery attempt $attempt of $local_max_attempts in 10 seconds...\n";
+            sleep(10);
+            # el bucle vuelve a lanzar wget: los ficheros corruptos ya fueron
+            # borrados y wget solo re-descargara los que falten (gracias a -N)
+        }
+        else
+        {
+            last;
         }
     }
 
-    my @url_fds;
-    for ($i=0; $i<$nthreads; $i++)
+    if ( scalar keys %hashsum_to_files > 0 )
     {
-        open ( $url_fds[$i], ">", get_variable("var_path") . "/$stage-urls.$i") or die("apt-mirror: can't write to intermediate file ($stage-urls.$i)");
-    }
-
-    for ($i=scalar(@urls)-1; $i>=0; $i--)
-    {
-        my $thread = $i % $nthreads;
-        print { $url_fds[$thread] } $urls[$i] . "\n";
-    }
-
-    foreach (@url_fds) {
-        close $_ or die("apt-mirror: can't close intermediate file ($stage-urls.$i)");
-    }
-
-    for ($i=0; $i<$nthreads; $i++)
-    {
-
-        $pid = fork();
-
-        die("apt-mirror: can't do fork in download_urls") if !defined($pid);
-
-        if ( $pid == 0 )
+        foreach my $hashsum_filename ( keys %hashsum_to_files )
         {
-            exec 'wget', '--no-if-modified-since', '--no-cache', '--limit-rate=' . get_variable("limit_rate"), '-T', '60', '-t', '1', '-r', '-N', '-l', 'inf', '-o', get_variable("var_path") . "/$stage-log.$i", '-i', get_variable("var_path") . "/$stage-urls.$i", @args;
-
-            # shouldn't reach this unless exec fails
-            die("\n\nCould not run wget, please make sure its installed and in your path\n\n");
-        }
-
-        push @childrens, $pid;
-    }
-
-    print "Begin time: " . localtime() . "\n[" . scalar(@childrens) . "]... ";
-    while ( scalar @childrens )
-    {
-        my $dead = wait();
-        @childrens = grep { $_ != $dead } @childrens;
-        print "[" . scalar(@childrens) . "]... ";
-    }
-    print "\nEnd time: " . localtime() . "\n\n";
-
-    if (get_variable("paranoid"))
-    {
-        if (delete_corrupted_files($stage) > 0)
-        {
-            die "Some files were corrupted while downloading, aborting...";
-        }
-    }
-
-    if (scalar keys %hashsum_to_files > 0)
-    {
-        foreach my $hashsum_filename (keys %hashsum_to_files)
-        {
-            foreach my $filename (@{$hashsum_to_files{$hashsum_filename}})
+            foreach my $filename ( @{ $hashsum_to_files{$hashsum_filename} } )
             {
                 copy_file( $hashsum_filename, $filename );
             }
         }
     }
-
 }
 
 ## Parse config
@@ -458,8 +465,42 @@ sub sanitise_uri
     return $uri;
 }
 
-open CONFIG, "<$config_file" or die("apt-mirror: can't open config file ($config_file)");
-while (<CONFIG>)
+# FIX 2 / FIX 3 / FIX 4: los indices comprimidos se leen en memoria
+# mediante open list-form ("|-") sin usar el shell y sin generar ficheros
+# temporales descomprimidos (el skel ya no crece indefinidamente).
+# La rama .lzma ahora usa --format=lzma sobre el fichero .lzma correcto.
+sub open_index_stream
+{
+    my ( $path, $index ) = @_;
+
+    my @compressed_variants = (
+        [ 'gzip',  [ 'gzip',  '-dc' ],         "$path/$index.gz" ],
+        [ 'xz',    [ 'xz',    '-dc' ],         "$path/$index.xz" ],
+        [ 'lzma-', [ 'xz',    '-dc', '--format=lzma' ], "$path/$index.lzma" ],
+        [ 'bzip2', [ 'bzip2', '-dc' ],          "$path/$index.bz2" ],
+    );
+
+    foreach my $variant ( @compressed_variants )
+    {
+        my ( $name, $cmd, $compressed ) = @{$variant};
+        next unless -e $compressed;
+        # FIX 4: forma de lista, sin shell: los metacaracteres de la ruta no se interpretan
+        open my $fh, "-|", @{ $cmd }, $compressed
+            or die("apt-mirror: can't run $name on $compressed: $!");
+        return $fh;
+    }
+
+    if ( -e "$path/$index" )
+    {
+        open my $fh, "<", "$path/$index" or return undef;
+        return $fh;
+    }
+
+    return undef;
+}
+
+open my $CONFIG, "<", $config_file or die("apt-mirror: can't open config file ($config_file): $!");
+while (<$CONFIG>)
 {
     next if /^\s*#/;
     next unless /\S/;
@@ -489,7 +530,7 @@ while (<CONFIG>)
 
     die("apt-mirror: invalid line in config file ($.: $line ...)");
 }
-close CONFIG;
+close $CONFIG;
 
 die("Please explicitly specify 'defaultarch' in mirror.list") unless get_variable("defaultarch");
 
@@ -519,7 +560,7 @@ sub remove_double_slashes
     local $_ = shift;
     while (s[/\./][/]g)                { }
     while (s[(?<!:)//][/]g)            { }
-    while (s[(?<!:/)/[^/]+/\.\./][/]g) { }
+    while (s[(?<!:)/[^/]+/\.\./][/]g)    { }
     s/~/\%7E/g if get_variable("_tilde");
     s/\+/\%2B/g if get_variable("_plus");
     return $_;
@@ -539,11 +580,6 @@ sub add_url_to_download
 
     if ($acquire_by_hash)
     {
-        # If the optional hashsum was passed as an argument
-        # - download the strongest hash only
-        # - make a copy to the canonical location
-        # - make a copy for the other known hash versions
-
         $url = dirname($url) . "/by-hash/${hash}/${hashsum}";
 
         my $hashsum_filename = dirname($canonical_filename) . "/by-hash/${hash}/${hashsum}";
@@ -551,21 +587,15 @@ sub add_url_to_download
 
         if ($hash eq $strongest_hash)
         {
-            # This is the strongest hash, which is the one to download.
-            # Also need to remember to which canonical location it should be linked.
             $hashsum_to_files{$hashsum_filename} ||= [];
             push @{$hashsum_to_files{$hashsum_filename}}, $canonical_filename;
             $urls_to_download{$url} = $size;
             $urls_checksums{$url} = [ $hash, $hashsum ];
-
         } else {
-            # We are not going to download using this checksum, but we still
-            # need to know where to put the checksum.
             $file_to_hashsums{$canonical_filename} ||= [];
             push @{$file_to_hashsums{$canonical_filename}}, $hashsum_filename;
         }
     } else {
-        # Not using by-hash, so download the file only.
         $urls_to_download{$url} = $size;
         if ($strongest_hash and ($hash eq $strongest_hash))
         {
@@ -599,7 +629,6 @@ foreach (@config_binaries)
     if (@components)
     {
         $url = $uri . "/dists/" . $distribution . "/";
-
     }
     else
     {
@@ -609,7 +638,6 @@ foreach (@config_binaries)
     add_url_to_download( $url . "InRelease" );
     add_url_to_download( $url . "Release" );
     add_url_to_download( $url . "Release.gpg" );
-
 }
 
 chdir get_variable("skel_path") or die("apt-mirror: can't chdir to skel");
@@ -636,7 +664,9 @@ sub find_metadata_in_release
     if (@components)
     {
         $dist_uri  = remove_double_slashes($uri . "/dists/" . $distribution . "/");
-        $component_regex = "(?:" . join("|", @components) . ")";
+        # FIX (menor): quotemeta por componente, para que un componente con
+        # metacaracteres no rompa el patron
+        $component_regex = "(?:" . join("|", map { quotemeta } @components) . ")";
     }
     else {
         $dist_uri  = remove_double_slashes($uri . "/" . $distribution . "/");
@@ -658,9 +688,9 @@ sub find_metadata_in_release
         return 0;
     }
 
-
     my $hash = undef;
-    my %avaiable_hashes = ();
+    # FIX (menor): typo "avaiable" -> "available"
+    my %available_hashes = ();
     my $acquire_by_hash = 0;
     my @parts_to_download = ();
     while ( $line = <$stream> )
@@ -679,7 +709,6 @@ sub find_metadata_in_release
                     {
                         if ($component_regex)
                         {
-                            # Debian repository format https://wiki.debian.org/DebianRepository/Format#Debian_Repository_Format
                             if (
                                 (
                                     $filename =~ m{^${component_regex}/source/Sources${compressed_extension_regex}}
@@ -691,7 +720,6 @@ sub find_metadata_in_release
                                 push @parts_to_download, \@parts;
                             }
                         } else {
-                            # Flat repository format https://wiki.debian.org/DebianRepository/Format#Flat_Repository_Format
                             if ($filename =~ m{^Sources${compressed_extension_regex}}
                             ) {
                                 push @parts_to_download, \@parts;
@@ -700,7 +728,6 @@ sub find_metadata_in_release
                     } else {
                         if ($component_regex)
                         {
-                            # Debian repository format https://wiki.debian.org/DebianRepository/Format#Debian_Repository_Format
                             if (
                                 (
                                     $filename =~ m{^${component_regex}/Contents-${arch_regex}${compressed_extension_regex}}
@@ -726,7 +753,6 @@ sub find_metadata_in_release
                                 push @parts_to_download, \@parts;
                             }
                         } else {
-                            # Flat repository format https://wiki.debian.org/DebianRepository/Format#Flat_Repository_Format
                             if ($filename =~ m{^Packages${compressed_extension_regex}})
                             {
                                 push @parts_to_download, \@parts;
@@ -749,7 +775,7 @@ sub find_metadata_in_release
             if ( $line =~ /^(${hash_type_regex}):$/ )
             {
                 $hash = $1;
-                $avaiable_hashes{$hash} = 1;
+                $available_hashes{$hash} = 1;
             }
             elsif ( $line eq "Acquire-By-Hash: yes" )
             {
@@ -764,7 +790,7 @@ sub find_metadata_in_release
     {
         foreach (@hash_strength)
         {
-            if ($avaiable_hashes{$_})
+            if ($available_hashes{$_})
             {
                 $strongest_hash = $_;
                 last;
@@ -804,7 +830,6 @@ foreach (@config_binaries)
         {
             if (@components)
             {
-                # Debian repo
                 foreach my $component (@components)
                 {
                     foreach my $path (
@@ -820,7 +845,6 @@ foreach (@config_binaries)
                     }
                 }
             } else {
-                # Flat repo
                 foreach my $path (
                     "${distribution}/Packages",
                     "${distribution}/Contents-${arch}",
@@ -840,12 +864,10 @@ foreach (@config_sources)
     print "M";
     unless (find_metadata_in_release( "source", $uri, $distribution, @components))
     {
-        # Insecure repo with no release file - try to get the well known indices
         foreach my $file_extension (".gz", ".bz2", ".xz", ".lzma", "")
         {
             if (@components)
             {
-                # Debian repo
                 foreach my $path (
                     "${distribution}/source/Sources",
                     "${distribution}/Contents-source",
@@ -854,7 +876,6 @@ foreach (@config_sources)
                     add_url_to_download( "${uri}/${path}${file_extension}" );
                 }
             } else {
-                # Flat repo
                 add_url_to_download( "${uri}/${distribution}/Sources${file_extension}" );
             }
         }
@@ -883,7 +904,7 @@ my %stat_cache = ();
 
 sub _stat
 {
-    my ($filename) = shift;
+    my $filename = shift;
     return @{ $stat_cache{$filename} } if exists $stat_cache{$filename};
     my @res = stat($filename);
     $stat_cache{$filename} = \@res;
@@ -899,6 +920,10 @@ sub need_update
 {
     my $filename       = shift;
     my $size_on_server = shift;
+
+    # FIX 8: sin tamano declarado (repo plano / sin Release) no hay nada que
+    # comparar; se descarga y se evita el warning de valor indefinido
+    return 1 unless defined $size_on_server;
 
     my ( undef, undef, undef, undef, undef, undef, undef, $size ) = _stat($filename);
 
@@ -917,30 +942,15 @@ sub process_index
     my $uri   = shift;
     my $index = shift;
     my $optional = shift;
-    my ( $path, $package, $mirror, $files ) = '';
+    my $path     = sanitise_uri($uri);
 
-    $path = sanitise_uri($uri);
     local $/ = "\n\n";
-    $mirror = get_variable("mirror_path") . "/" . $path;
+    my $mirror = get_variable("mirror_path") . "/" . $path;
 
-    if (-e "$path/$index.gz" )
-    {
-        system("gunzip < $path/$index.gz > $path/$index");
-    }
-    elsif (-e "$path/$index.xz" )
-    {
-        system("xz -d < $path/$index.xz > $path/$index");
-    }
-    elsif (-e "$path/$index.lzma" )
-    {
-        system("xz -d < $path/$index.xz > $path/$index");
-    }
-    elsif (-e "$path/$index.bz2" )
-    {
-        system("bzip2 -d < $path/$index.bz2 > $path/$index");
-    }
+    # FIX 2/3/4: lectura en memoria del indice comprimido (ver open_index_stream)
+    my $stream = open_index_stream( $path, $index );
 
-    unless ( open STREAM, "<$path/$index" )
+    unless ( $stream )
     {
         if ($optional)
         {
@@ -950,7 +960,7 @@ sub process_index
         return;
     }
 
-    while ( $package = <STREAM> )
+    while ( my $package = <$stream> )
     {
         local $/ = "\n";
         chomp $package;
@@ -981,7 +991,8 @@ sub process_index
                         last;
                     }
                 }
-                print { $files_fh{NEW} } $filename. "\n";
+                # FIX 7: NEW siempre contiene el nombre canonic (path), nunca la URL
+                print { $files_fh{NEW} } $filename . "\n";
                 add_url_to_download( $uri . "/" . $lines{"Filename"}, $lines{"Size"}, $hash, $hash, $hashsum, 0 );
             }
         }
@@ -998,7 +1009,6 @@ sub process_index
                         next if $_ eq '';
                         my @file = split;
                         die("apt-mirror: invalid Sources format") if @file != 3;
-                        my $download_url = $uri . "/" . $lines{"Directory"} . "/" . $file[2];
                         my $filename = remove_double_slashes( $path . "/" . $lines{"Directory"} . "/" . $file[2] );
                         print { $files_fh{$hash} } $file[0] . "  " . ${filename} . "\n";
 
@@ -1008,7 +1018,8 @@ sub process_index
                             print { $files_fh{ALL} } ${filename} . "\n";
                             if ( need_update( $mirror . "/" . $lines{"Directory"} . "/" . $file[2], $file[1] ) )
                             {
-                                print { $files_fh{NEW} } ${download_url} . "\n";
+                                # FIX 10 (parte a): NEW con el mismo espacio de nombres que ALL
+                                print { $files_fh{NEW} } $filename . "\n";
                                 add_url_to_download( $uri . "/" . $lines{"Directory"} . "/" . $file[2], $file[1], $hash, $hash, $file[0], 0 );
                             }
                         }
@@ -1018,7 +1029,7 @@ sub process_index
         }
     }
 
-    close STREAM;
+    close $stream;
 }
 
 print "Processing indexes: [";
@@ -1029,8 +1040,7 @@ foreach (@config_sources)
     print "S";
     if (@components)
     {
-        my $component;
-        foreach $component (@components)
+        foreach my $component (@components)
         {
             process_index( $uri, "/dists/$distribution/$component/source/Sources" );
         }
@@ -1047,8 +1057,7 @@ foreach (@config_binaries)
     print "P";
     if (@components)
     {
-        my $component;
-        foreach $component (@components)
+        foreach my $component (@components)
         {
             process_index( $uri, "/dists/$distribution/$component/binary-$arch/Packages" );
             process_index( $uri, "/dists/$distribution/$component/binary-all/Packages", 1 );
@@ -1070,6 +1079,7 @@ foreach my $fh (values %files_fh)
 }
 
 if ($download_indexes) {
+    unlock_aptmirror();
     print "Downloaded all indexes...\n";
     exit;
 } else {
@@ -1119,7 +1129,8 @@ sub copy_file
         return;
     }
     my ( $atime, $mtime ) = @stat_from[ 8, 9 ];
-    utime( $atime, $mtime, $to ) or die("apt-mirror: can't utime $to");
+    # FIX (menor): utime degradado a warn, para no abortar el mirror al final
+    utime( $atime, $mtime, $to ) or warn("apt-mirror: can't utime $to: $!");
 }
 
 foreach (@release_urls, @index_urls)
@@ -1129,8 +1140,6 @@ foreach (@release_urls, @index_urls)
 
     my $sanitized_uri = sanitise_uri($_);
 
-    # If we downloaded any files from a checksum location, now is the time to
-    # populate the canonical filename.
     if ($hashsum_to_files{$sanitized_uri})
     {
         foreach my $filename (@{$hashsum_to_files{$sanitized_uri}})
@@ -1224,21 +1233,23 @@ else
     print CLEAN "echo 'Removing $total unnecessary files [$size_output]...'\n";
     foreach (@rm_files)
     {
-        print CLEAN "rm -f '$_'\n";
-        print CLEAN "echo -n '[" . int( 100 * $i / $total ) . "\%]'\n" unless $i % 500;
+        # FIX 10: comillas correctas para nombres con caracteres especiales
+        print CLEAN "rm -f " . quoted_path($_) . "\n";
+        print CLEAN "echo -n '[" . ( $total ? int( 100 * $i / $total ) : 100 ) . "\%]'\n" unless $i % 500;
         print CLEAN "echo -n .\n" unless $i % 10;
         $i++;
     }
     print CLEAN "echo 'done.'\n";
     print CLEAN "echo\n\n";
 
+    # FIX 1: guard contra division por cero cuando no hay nada que limpiar
     $i     = 0;
     $total = scalar @rm_dirs;
     print CLEAN "echo 'Removing $total unnecessary directories...'\n";
     foreach (@rm_dirs)
     {
-        print CLEAN "if test -d '$_'; then rm -fr '$_'; fi\n";
-        print CLEAN "echo -n '[" . int( 100 * $i / $total ) . "\%]'\n" unless $i % 50;
+        print CLEAN "if test -d " . quoted_path($_) . "; then rm -fr " . quoted_path($_) . "; fi\n";
+        print CLEAN "echo -n '[" . ( $total ? int( 100 * $i / $total ) : 100 ) . "\%]'\n" unless $i % 50;
         print CLEAN "echo -n .\n";
         $i++;
     }
@@ -1249,9 +1260,12 @@ else
 
 }
 
-# Make clean script executable
-my $perm = ( stat get_variable("cleanscript") )[2] & 07777;
-chmod( $perm | 0111, get_variable("cleanscript") );
+# Make clean script executable (only if it was written)
+if ( -e get_variable("cleanscript") )
+{
+    my $perm = ( stat get_variable("cleanscript") )[2] & 07777;
+    chmod( $perm | 0111, get_variable("cleanscript") );
+}
 
 if ( get_variable("run_postmirror") )
 {
@@ -1259,7 +1273,8 @@ if ( get_variable("run_postmirror") )
     print "(" . get_variable("postmirror_script") . ")\n\n";
     if ( -x get_variable("postmirror_script") )
     {
-        system( get_variable("postmirror_script"), '' );
+        # FIX 11: ya no se pasa un argumento vacio al script
+        system( get_variable("postmirror_script") );
     }
     else
     {

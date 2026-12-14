@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # check-apt-mirror: Check packages downloaded by apt-mirror and try download if the md5 hash is wrong
-# 2022 Esteban M. Navas Martín <algodelinux@gmail.com>
+# 2022-2025 Esteban M. Navas Martín <algodelinux@gmail.com>
 
 LOGDIR="/var/log/apt-mirror"
 LOGFILE="$LOGDIR/failed-md5.log"

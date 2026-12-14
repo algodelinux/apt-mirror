@@ -1,6 +1,0 @@
-#
-# Regular cron jobs for the apt-mirror package
-#
-#0 4	* * *	apt-mirror	/usr/bin/apt-mirror > /var/spool/apt-mirror/var/cron.log
-#0 22    * * 1-5,7       apt-mirror      /usr/local/bin/apt-mirror-init 172.19.144.101:10 172.19.144.112:20
-

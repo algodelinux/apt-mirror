@@ -1,3 +1,0 @@
-/etc/apt/mirror.list
-/etc/cron.d/apt-mirror
-/etc/cron.d/apt-mirror-die

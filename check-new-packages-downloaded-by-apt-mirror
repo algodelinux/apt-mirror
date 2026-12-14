@@ -18,7 +18,13 @@ echo "Scanning list of last downloaded packages by apt-mirror using file: $BASE_
 echo "Reading and Checking MD5 checksum using file: $BASE_PATH/var/MD5"
 echo "Failed packages list will be stored in: $BASE_PATH/var/FAILED"
 
+<<<<<<< HEAD
 # Función para descargar con reintentos
+=======
+# -----------------------------------------------------------
+# Función para descargar con reintentos
+# -----------------------------------------------------------
+>>>>>>> 0271b02 (Versión 0.5.12: scripts corregidos, unidades systemd y logrotate)
 download_with_retries() {
     local url="$1"
     local dest="$2"
@@ -48,7 +54,13 @@ download_with_retries() {
     return 0
 }
 
+<<<<<<< HEAD
 # Procesar paquetes
+=======
+# -----------------------------------------------------------
+# Procesar paquetes
+# -----------------------------------------------------------
+>>>>>>> 0271b02 (Versión 0.5.12: scripts corregidos, unidades systemd y logrotate)
 while IFS='' read -r packageurl || [ -n "$packageurl" ]; do
 
     package=$(echo $packageurl | sed 's#.*/##')

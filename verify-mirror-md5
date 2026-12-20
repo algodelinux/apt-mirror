@@ -1,0 +1,113 @@
+#!/bin/bash
+# verify-mirror-md5: verifica y repara descargas de apt-mirror.
+# Modos:
+#   new     → examina var/NEW (lo recién descargado); lo que sigue roto
+#             va a var/FAILED (deduplicado)
+#   failed  → examina var/FAILED y lo reescribe con SOLO lo que sigue
+#             roto (las curadas salen siempre de la lista)
+#   all     → new y después failed (modo recomendado en ExecStartPost
+#             del servicio)
+#   full    → audita TODO el espejo contra var/MD5 (integridad completa);
+#             no descarga nada: lo hallado entra en var/FAILED para que
+#             lo repare un posterior "failed"
+# 2022-2026 Esteban M. Navas Martin; unificado 20/12/2026.
+
+RETRIES=3
+LOCK=/run/verify-mirror-md5.lock
+MODE=${1:-new}
+
+usage() { echo "Uso: $0 [new|failed|all|full] [mirror.list]" >&2; exit 1; }
+case "$MODE" in new|failed|all|full) ;; *) usage ;; esac
+
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+mirrorlist=${2:-/etc/apt/mirror.list}
+BASE_PATH=$(grep -F "set base_path" "$mirrorlist" | grep -v '^#' | tail -1 | sed -e "s/^.*set.base_path[[:space:]]*//")
+[ -z "$BASE_PATH" ] && exit 1
+
+MD5="$BASE_PATH/var/MD5"
+FAILED="$BASE_PATH/var/FAILED"
+NEW="$BASE_PATH/var/NEW"
+
+[ -f "$MD5" ] || exit 1        # sin tabla MD5 no hay nada verificable
+touch "$FAILED"                # dedup silencioso desde la primera ejecución
+
+check_md5() { echo "$1  $2" | md5sum -c - > /dev/null 2>&1; }
+
+download_with_retries() {
+    local url="$1" dest="$2"
+    mkdir -p "$(dirname "$dest")"
+    for attempt in $(seq 1 $RETRIES); do
+        wget -q --timeout=30 --tries=3 -O "$dest" "$url" && return 0
+        sleep 2
+    done
+    return 1
+}
+
+verify_one() {   # $1=url del paquete; devuelve 0 si acaba OK
+    local packageurl="$1"
+    local package line checksum filename dest
+    package=$(basename "$packageurl")
+    line=$(grep -E "/${package}\$" "$MD5" | head -1)
+    [ -z "$line" ] && return 1          # sin md5 publicado: no verificable
+    checksum=$(echo "$line" | awk '{print $1}')
+    filename=$(echo "$line" | awk '{print $2}')
+    [ -z "$filename" ] && return 1      # nombre ilegible: no verificable
+    dest="$BASE_PATH/mirror/$filename"
+
+    check_md5 "$checksum" "$dest" && return 0
+    download_with_retries "$packageurl" "$dest" || return 1
+    check_md5 "$checksum" "$dest"
+}
+
+run_new() {
+    [ -f "$NEW" ] && [ -s "$NEW" ] || return 0
+    while IFS='' read -r pkgurl || [ -n "$pkgurl" ]; do
+        [ -z "$pkgurl" ] && continue
+        verify_one "$pkgurl" || {
+            grep -qxF "$pkgurl" "$FAILED" || echo "$pkgurl" >> "$FAILED"
+        }
+    done < "$NEW"
+}
+
+run_failed() {
+    [ -s "$FAILED" ] || return 0
+    local TMP
+    TMP=$(mktemp)
+    while IFS='' read -r pkgurl || [ -n "$pkgurl" ]; do
+        [ -z "$pkgurl" ] && continue
+        verify_one "$pkgurl" || echo "$pkgurl" >> "$TMP"
+    done < "$FAILED"
+    cat "$TMP" > "$FAILED"; rm -f "$TMP"
+}
+
+run_full() {   # audita TODO el espejo; no descarga nada
+    local TMP checksum filename dest
+    TMP=$(mktemp)
+    while IFS='' read -r line || [ -n "$line" ]; do
+        [ -z "$line" ] && continue
+        checksum=$(echo "$line" | awk '{print $1}')
+        filename=$(echo "$line" | awk '{print $2}')
+        [ -z "$filename" ] && continue
+        dest="$BASE_PATH/mirror/$filename"
+        if [ ! -f "$dest" ]; then
+            echo "http://$filename" >> "$TMP"      # desaparecido
+        else
+            check_md5 "$checksum" "$dest" || echo "http://$filename" >> "$TMP"
+        fi
+    done < "$MD5"
+    # lo hallado entra al circuito FAILED (deduplicado) para que "failed" lo repare
+    while IFS='' read -r f || [ -n "$f" ]; do
+        [ -z "$f" ] && continue
+        grep -qxF "$f" "$FAILED" || echo "$f" >> "$FAILED"
+    done < "$TMP"
+    rm -f "$TMP"
+}
+
+case "$MODE" in
+    new)    run_new ;;
+    failed) run_failed ;;
+    all)    run_new; run_failed ;;
+    full)   run_full ;;
+esac

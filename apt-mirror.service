@@ -9,6 +9,8 @@ User=apt-mirror
 Group=apt-mirror
 EnvironmentFile=-/etc/default/apt-mirror
 ExecStart=/usr/bin/apt-mirror-init ${APT_MIRROR_GATEWAYS}
+ExecStartPost=/usr/bin/verify-mirror-md5 all
+# la sincronización completa puede tardar horas
 TimeoutStartSec=0
 Nice=10
 IOSchedulingClass=best-effort

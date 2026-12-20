@@ -1,0 +1,139 @@
+.TH VERIFY-MIRROR-MD5 1 "December 2026" "apt-mirror 0.5.13" "User Commands"
+.SH NAME
+verify-mirror-md5 \- verifica y repara las descargas de un espejo apt-mirror
+.SH SYNOPSIS
+.B verify-mirror-md5
+.RI [ new | failed | all | full ]
+.RI [ mirror.list ]
+.SH DESCRIPTION
+.B verify-mirror-md5
+comprueba la integridad MD5 de los paquetes gestionados por
+.BR apt\-mirror (1)
+y reintenta la descarga de los que estén rotos o corrompidos. Sustituye y
+unifica a los antiguos scripts
+.BR check\-new\-packages\-downloaded\-by\-apt\-mirror ,
+.B retry\-failed\-md5\-downloads\-by\-apt\-mirror
+y
+.BR check\-apt\-mirror .
+.PP
+El modo de operación se selecciona con el primer argumento:
+.TP
+.B new
+Examina la lista
+.I var/NEW
+(generada por apt\-mirror con lo descargado en la última pasada). Los
+paquetes cuyo MD5 no se puede verificar se reintentan; si siguen rotos,
+su URL se añade (sin duplicados) a la lista
+.IR var/FAILED .
+.TP
+.B failed
+Examina la lista
+.I var/FAILED
+y reintenta cada paquete. Al terminar, la lista se reescribe con solo
+las URL que siguen rotas: los paquetes reparados salen de ella
+automáticamente.
+.TP
+.B all
+Ejecuta primero el modo
+.B new
+y después el modo
+.BR failed .
+Es el modo recomendado para engancharlo al ciclo de systemd
+(ExecStartPost del servicio) o al
+.IR postmirror.sh .
+.TP
+.B full
+Audita TODO el espejo contra la tabla
+.IR var/MD5 :
+comprueba que cada fichero existe y que su MD5 coincide. No descarga
+nada: lo hallado se añade (sin duplicados) a la lista
+.IR var/FAILED ,
+para que un modo
+.B failed
+posterior lo repare. Pensado para auditorías periódicas de integridad
+del espejo completo.
+.PP
+Si no se indica modo, se asume
+.BR new .
+.PP
+El segundo argumento (opcional) es la ruta del fichero de configuración
+de apt\-mirror; por defecto
+.IR /etc/apt/mirror.list .
+De él se obtiene
+.B base_path
+(la raíz del espejo).
+.SS "Reintentos"
+Cada descarga fallida se reintenta hasta 3 veces con
+.BR wget (1)
+(tiempo de espera de 30 segundos por intento). El modo
+.B full
+nunca descarga: solo detecta.
+.SS "Bloqueo"
+El script usa
+.BR flock (1)
+sobre
+.IR /run/verify\-mirror\-md5.lock .
+Si otra instancia ya se está ejecutando, la nueva termina silenciosamente
+(código de salida 0) sin interferir con la anterior.
+.SS "Paquetes no verificables"
+Si un paquete no figura en la tabla
+.IR var/MD5 ,
+o su entrada no es legible, se considera no verificable y se trata como
+fallo (se lista o permanece en
+.IR var/FAILED ).
+.SH FILES
+.TP
+.I base_path/var/MD5
+Tabla de hashes MD5 de todos los ficheros del espejo, generada por
+.BR apt\-mirror (1).
+.TP
+.I base_path/var/NEW
+URL de los paquetes descargados en la última pasada de apt\-mirror.
+.TP
+.I base_path/var/FAILED
+URL de los paquetes que siguen sin superar la verificación MD5.
+.SH EXIT STATUS
+.TP
+.B 0
+Verificación completada (aunque queden paquetes en
+.IR var/FAILED ,
+que se reintentarán en pasadas posteriores).
+.TP
+.B 1
+Falta la tabla
+.IR var/MD5 ,
+no se pudo determinar
+.BR base_path ,
+o el modo indicado no es válido.
+.SH EXAMPLES
+Verificación completa tras la pasada nocturna, en
+.I postmirror.sh
+o como ExecStartPost del servicio:
+.PP
+.nf
+.RS
+verify\-mirror\-md5 all
+.RE
+.fi
+.PP
+Auditoría completa del espejo, seguida de la reparación:
+.PP
+.nf
+.RS
+verify\-mirror\-md5 full && verify\-mirror\-md5 failed
+.RE
+.fi
+.PP
+Reintento manual de los paquetes pendientes:
+.PP
+.nf
+.RS
+verify\-mirror\-md5 failed /etc/apt/mirror.list
+.RE
+.fi
+.SH SEE ALSO
+.BR apt\-mirror (1),
+.BR wget (1),
+.BR flock (1)
+.SH AUTHOR
+Esteban M. Navas Martín <algodelinux@gmail.com>

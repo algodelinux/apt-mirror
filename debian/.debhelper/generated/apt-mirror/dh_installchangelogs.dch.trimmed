@@ -1,3 +1,14 @@
+apt-mirror (0.5.13) unstable; urgency=medium
+
+  * Unifica check-new-packages-downloaded-by-apt-mirror, retry-failed-
+    md5-downloads-by-apt-mirror y check-apt-mirror en verify-mirror-md5
+    (modos new/failed/all/full).
+  * Corrige la URL de reintentos y el parseo de la tabla MD5.
+  * Anade pagina de manual de verify-mirror-md5.
+  * Engancha verificacion MD5 al ciclo systemd (ExecStartPost).
+
+ -- Esteban Manuel Navas Martin <algodelinux@gmail.com>  Sun, 20 Dec 2026 07:39:23 +0100
+
 apt-mirror (0.5.12.2) unstable; urgency=medium
 
   * apt-mirror.service generico: gateways configurables via

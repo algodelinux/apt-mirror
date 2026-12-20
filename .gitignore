@@ -1,0 +1,11 @@
+# artefactos de construccion del paquete
+debian/apt-mirror/
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+*.deb
+*.changes
+*.build
+*.buildinfo
+*.dsc

@@ -1,6 +1,0 @@
-#!/bin/sh
-# prerm
-set -e
-if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
-        deb-systemd-invoke stop apt-mirror.timer >/dev/null || true
-fi

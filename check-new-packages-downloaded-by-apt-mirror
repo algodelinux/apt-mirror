@@ -2,6 +2,20 @@
 #
 # check-new-packages-downloaded-by-apt-mirror:  Check new packages downloaded by apt-mirror and try download if the md5 hash is wrong
 # 2022-2026 Esteban M. Navas Martín <algodelinux@gmail.com>
+# Parcheado 20/12/2026:
+#   - flock: nunca dos instancias a la vez
+#   - grep del paquete con casamiento EXACTO al final de la ruta
+#     (antes "vim" casaba con "vim-runtime" y podia comerse la linea
+#     de OTRO paquete: checksum y destino multilinea corruptos)
+#   - md5sum SIEMPRE con formato de dos espacios (antes el primer
+#     check usaba uno: riesgo de falso fallo segun version de coreutils)
+#   - sin /tmp/check.tmp (nombre fijo en /tmp = pisoteo entre
+#     instancias): el segundo check va por tuberia, como el primero
+#   - FAILED solo recibe lineas NUEVAS (deduplicado con grep -qxF):
+#     antes el mismo paquete roto se acumulaba una vez por pasada
+#   - guardas: si NEW no existe o esta vacio, salir limpio y callado
+#   - si la descarga inicial falla, no se hace el check sobre un
+#     fichero inexistente (continue temprano)
 
 RETRIES=3
 
@@ -14,9 +28,21 @@ fi
 BASE_PATH=$(grep -F "set base_path" $mirrorlist | grep -v ^# | sed -e "s/^.*set.base_path[[:space:]]*//")
 [ -z $BASE_PATH ] && BASE_PATH=$(grep -F "set base_path" $mirrorlist | sed -e "s/^.*set.base_path[[:space:]]*//")
 
-echo "Scanning list of last downloaded packages by apt-mirror using file: $BASE_PATH/var/NEW"
-echo "Reading and Checking MD5 checksum using file: $BASE_PATH/var/MD5"
-echo "Failed packages list will be stored in: $BASE_PATH/var/FAILED"
+NEW="$BASE_PATH/var/NEW"
+MD5="$BASE_PATH/var/MD5"
+FAILED="$BASE_PATH/var/FAILED"
+
+# Guardas: sin NEW no hay nada que verificar; sin MD5 no se puede
+[ -f "$NEW" ] && [ -s "$NEW" ] || exit 0
+[ -f "$MD5" ] || { echo "ERROR: no existe $MD5"; exit 1; }
+
+# Lock: si otra instancia (p.ej. el retry) esta trabajando, salir sin ruido
+exec 9> /run/check-new-packages.lock
+flock -n 9 || exit 0
+
+echo "Scanning list of last downloaded packages by apt-mirror using file: $NEW"
+echo "Reading and Checking MD5 checksum using file: $MD5"
+echo "Failed packages list will be stored in: $FAILED"
 
 # -----------------------------------------------------------
 # Función para descargar con reintentos
@@ -26,38 +52,39 @@ download_with_retries() {
     local dest="$2"
     local destdir="$(dirname $dest)"
     local attempt
-    local success=false
 
     mkdir -p $destdir
 
     for attempt in $(seq 1 $RETRIES); do
         echo "  → Download attempt $attempt of $RETRIES: $url"
-        wget -q --timeout=30 --tries=3 -O "$dest" "$url"
-        if [ $? -eq 0 ]; then
+        if wget -q --timeout=30 --tries=3 -O "$dest" "$url"; then
             echo "  ✓ Download succeeded: $dest"
-            success=true
-            break
+            return 0
         else
             echo "  ⚠️ Download failed, retrying..."
             sleep 2
         fi
     done
 
-    if ! $success; then
-        echo "  ❌ Failed to download $dest after $RETRIES attempts"
-        return 1
-    fi
-    return 0
+    echo "  ❌ Failed to download $dest after $RETRIES attempts"
+    return 1
+}
+
+check_md5() {
+    # $1 = checksum, $2 = fichero. Formato estandar: DOS espacios
+    echo "$1  $2" | md5sum -c - > /dev/null 2>&1
 }
 
 # -----------------------------------------------------------
 # Procesar paquetes
 # -----------------------------------------------------------
 while IFS='' read -r packageurl || [ -n "$packageurl" ]; do
+    [ -z "$packageurl" ] && continue
 
     package=$(echo $packageurl | sed 's#.*/##')
 
-    line=$(grep "$package" "$BASE_PATH/var/MD5")
+    # Casamiento EXACTO al final de la ruta: "/nombre-de-paquete$"
+    line=$(grep -E "/${package}\$" "$MD5" | head -1)
 
     if [ -n "$line" ]; then
        echo "Checking: $line"
@@ -66,30 +93,30 @@ while IFS='' read -r packageurl || [ -n "$packageurl" ]; do
        filename=$(echo $line | cut -d' ' -f2)
        dest="$BASE_PATH/mirror/$filename"
 
-       # Si el paquete no existe en el mirror, tratamos de descargarlo
-       [ ! -f "$dest" ] && download_with_retries "$filename" "$dest"
+       # Si el paquete no existe en el mirror, tratamos de descargarlo;
+       # si la descarga falla, a FAILED (deduplicado) y siguiente paquete
+       if [ ! -f "$dest" ]; then
+          download_with_retries "$filename" "$dest" || {
+             grep -qxF "$packageurl" "$FAILED" || echo "$packageurl" >> "$FAILED"
+             continue
+          }
+       fi
 
-       # Comprobar MD5
-       echo "$checksum $BASE_PATH/mirror/$filename"
-       echo "$checksum $BASE_PATH/mirror/$filename" | md5sum -c -
-       RESULT=$?
-
-       if [ $RESULT -ne 0 ];then
-           # Tratamos de descargar el paquete cuyo hash no coincidía
-           echo "Checksum failed, retrying download..."
-           download_with_retries "$filename" "$dest"
-
-           # Volvemos a comprobar el hash del paquete que acabamos de descargar
-           echo "$checksum  $dest" > /tmp/check.tmp
-           md5sum -c /tmp/check.tmp
-           SUBRESULT=$?
-           rm -f /tmp/check.tmp
-
-           if [ $SUBRESULT -ne 0 ];then
-               # Si el hash del fichero recien descargado tampoco coincide...
-               echo "Sorry failed checksum again for file: $dest"
-               echo "$packageurl" | tee -a "$BASE_PATH/var/FAILED"
-           fi
+       # Comprobar MD5 (mismo formato estandar que el segundo check)
+       if ! check_md5 "$checksum" "$dest"; then
+          # Tratamos de descargar el paquete cuyo hash no coincidía
+          echo "Checksum failed, retrying download..."
+          if download_with_retries "$filename" "$dest"; then
+              # Volvemos a comprobar el hash del paquete recien descargado
+              if ! check_md5 "$checksum" "$dest"; then
+                  echo "Sorry failed checksum again for file: $dest"
+                  # Solo se anade a FAILED si no esta ya (antes: una copia
+                  # nueva por cada pasada con el mismo paquete roto)
+                  grep -qxF "$packageurl" "$FAILED" || echo "$packageurl" >> "$FAILED"
+              fi
+          else
+              grep -qxF "$packageurl" "$FAILED" || echo "$packageurl" >> "$FAILED"
+          fi
        fi
     fi
-done < "$BASE_PATH/var/NEW"
+done < "$NEW"
